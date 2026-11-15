@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Classroom - Student</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Smart Classroom</h1>
+    <span id="who" class="muted"></span>
+    <span id="live" class="dot" title="Live connection"></span>
+  </header>
+  <main>
+    <div id="popups"></div>
+
+    <section id="register" class="card hidden">
+      <h2>Register this device</h2>
+      <p class="muted">Enter your student number once. Your phone then remembers you; you do not type anything on later visits.</p>
+      <form id="regform" class="row">
+        <div><label for="num">Student number</label><input id="num" name="student_number" inputmode="numeric" required></div>
+        <button class="primary">Register</button>
+      </form>
+      <div id="regmsg"></div>
+    </section>
+
+    <div id="app" class="hidden" style="display:grid;gap:16px">
+      <section class="card" id="attendance">
+        <h2>Attendance</h2>
+        <div id="locexplain" class="note hidden">
+          <b>Why we ask for your location.</b> If you are in the classroom, your phone can check you in
+          automatically when a spot check appears. We use your location only at that moment, only to see
+          whether you are in the room, and we never store it. If you say no, you tap a button instead, like an online student.
+          <div style="margin-top:8px"><button id="allowloc" class="primary">Allow location</button></div>
+        </div>
+        <div id="checks"></div>
+        <div id="sessions" class="muted"></div>
+      </section>
+
+      <section class="card" id="polls"><h2>Poll / quiz</h2><div id="pollbox" class="muted">Nothing open right now.</div></section>
+
+      <section class="card">
+        <h2>Send a comment to the lecturer</h2>
+        <p class="muted">Only the lecturer sees who wrote it. The lecturer may show your text to the class without your name.</p>
+        <div id="commentform">
+          <select id="ccourse"></select>
+          <textarea id="ctext" maxlength="500" placeholder="Your question or comment"></textarea>
+          <div class="row"><button id="csend" class="primary">Send</button><span id="cmsg" class="muted"></span></div>
+        </div>
+      </section>
+
+      <section class="card"><h2>Previous lectures</h2><div id="lectures" class="muted">No recordings yet.</div></section>
+      <section class="card"><h2>Homework</h2><div id="homework" class="muted">No assignments yet.</div></section>
+      <section class="card"><h2>My attendance</h2><div id="history" class="muted">Nothing yet.</div></section>
+    </div>
+  </main>
+  <script src="/static/student.js"></script>
+</body>
+</html>

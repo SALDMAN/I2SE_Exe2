@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Classroom - Lecturer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Smart Classroom - Lecturer</h1>
+    <select id="course" aria-label="Course"></select>
+    <span id="live" class="dot" title="Live connection"></span>
+  </header>
+  <main class="wide">
+    <nav class="tabs card" id="tabs">
+      <button data-tab="setup" class="active">Setup</button>
+      <button data-tab="live">Live class</button>
+      <button data-tab="lectures">Lectures</button>
+      <button data-tab="homework">Homework</button>
+    </nav>
+    <div id="msg"></div>
+
+    <!-- SETUP -->
+    <div id="tab-setup" class="tab" style="display:grid;gap:16px">
+      <section class="card">
+        <h2>New course</h2>
+        <form id="newcourse" class="row">
+          <div><label>Name</label><input name="name" required></div>
+          <div><label>Spot checks (M)</label><input name="m" type="number" value="4" min="1" max="20" style="width:80px"></div>
+          <div><label>Needed for Present (N)</label><input name="n" type="number" value="3" min="1" max="20" style="width:80px"></div>
+          <div><label>Window (seconds)</label><input name="window_seconds" type="number" value="60" min="10" max="600" style="width:100px"></div>
+          <button class="primary">Create course</button>
+        </form>
+      </section>
+      <section class="card" id="coursebox">
+        <h2>Lectures (timetable)</h2>
+        <div id="slots" class="muted">Pick or create a course first.</div>
+        <h3>Add a lecture</h3>
+        <form id="newlecture">
+          <div class="row">
+            <div><label>Day</label>
+              <select name="weekday"><option value="6">Sunday</option><option value="0">Monday</option><option value="1">Tuesday</option>
+              <option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option></select></div>
+            <div><label>Start</label><input name="start_time" type="time" required></div>
+            <div><label>End</label><input name="end_time" type="time" required></div>
+          </div>
+          <div class="row">
+            <div><label>Classroom latitude</label><input name="lat" inputmode="decimal" style="width:140px"></div>
+            <div><label>Longitude</label><input name="lng" inputmode="decimal" style="width:140px"></div>
+            <div><label>Radius (metres)</label><input name="radius_m" inputmode="decimal" style="width:110px"></div>
+            <button type="button" id="usemyloc">Use my current location</button>
+            <button class="primary">Add lecture</button>
+          </div>
+          <p class="muted">The radius is yours to choose; phone accuracy indoors was about 10 to 20 m in our test, so 30 to 50 m is a sensible start. Leave the location empty and every student taps instead.</p>
+        </form>
+        <h3>Start a session right now</h3>
+        <div class="row">
+          <div><label>Lecture (for its classroom location)</label><select id="nowslot"></select></div>
+          <div><label>Minutes</label><input id="nowmin" type="number" value="10" min="1" max="240" style="width:90px"></div>
+          <button id="startnow" class="primary">Start now</button>
+        </div>
+        <p class="muted">Sessions open by themselves at the timetable hour. This button is for demos and make-up classes.</p>
+      </section>
+      <section class="card">
+        <h2>Students</h2>
+        <form id="importform">
+          <label>Paste CSV (student_number,name) or choose a file</label>
+          <textarea name="csv_text" placeholder="301234567,Dana Levi&#10;302345678,Omer Katz"></textarea>
+          <div class="row"><input type="file" name="csv_file" accept=".csv,text/csv"><button class="primary">Import</button></div>
+        </form>
+        <div id="students" class="scroll" style="margin-top:12px"></div>
+      </section>
+    </div>
+
+    <!-- LIVE -->
+    <div id="tab-live" class="tab hidden" style="display:none;gap:16px">
+      <section class="card">
+        <h2>Session</h2>
+        <div id="sessioninfo" class="muted"></div>
+        <div class="row" style="margin-top:8px">
+          <select id="sessionpick"></select>
+          <button id="endsession">End now</button>
+          <button id="cancelsession" class="danger">Cancel session</button>
+          <a id="exportsession" class="btn">Export CSV (session)</a>
+          <a id="exportcourse" class="btn">Export CSV (course)</a>
+        </div>
+      </section>
+      <section class="card"><h2>Attendance</h2><div id="attendance" class="scroll muted">No session selected.</div></section>
+      <section class="card">
+        <h2>Poll / quiz</h2>
+        <form id="newpoll">
+          <label>Question</label><input name="question" style="width:100%" required>
+          <label>Options, one per line (2 to 6)</label><textarea name="options" placeholder="Option A&#10;Option B"></textarea>
+          <div class="row"><div><label>Correct option (leave empty for an opinion poll)</label><select name="correct_index"></select></div>
+          <button class="primary">Send to students</button></div>
+        </form>
+        <div id="polls" style="margin-top:12px"></div>
+      </section>
+      <section class="card"><h2>Comments</h2><div id="comments" class="muted">None yet.</div></section>
+    </div>
+
+    <!-- LECTURES -->
+    <div id="tab-lectures" class="tab hidden" style="display:none;gap:16px">
+      <section class="card"><h2>Recordings and AI summaries</h2>
+        <p class="muted">Upload the MP4 of a session. The AI summary is prepared in the background; students can read it and download the recording.</p>
+        <div id="lecturelist"></div></section>
+    </div>
+
+    <!-- HOMEWORK -->
+    <div id="tab-homework" class="tab hidden" style="display:none;gap:16px">
+      <section class="card"><h2>Assignments</h2>
+        <form id="newassign" class="row"><div><label>Title</label><input name="title" required></div><button class="primary">Create assignment</button></form>
+        <div id="homeworklist" style="margin-top:12px"></div></section>
+    </div>
+  </main>
+  <script src="/static/lecturer.js"></script>
+</body>
+</html>
