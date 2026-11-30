@@ -15,10 +15,12 @@ class Scheduler:
 
     def tick(self, run_ai=True):
         now = self.clock.now()
-        self.attendance.open_due_sessions(now)
-        self.attendance.update_spot_checks(now)
-        self.attendance.close_due_sessions(now)
-        self.polls.close_ended_polls(now)
+        for step in (self.attendance.open_due_sessions, self.attendance.update_spot_checks,
+                     self.attendance.close_due_sessions, self.polls.close_ended_polls):
+            try:
+                step(now)
+            except Exception:
+                log.exception("scheduler step %s failed", getattr(step, "__name__", step))   # others still run
         if run_ai:
             self.runner.run_pending()
 

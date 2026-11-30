@@ -91,6 +91,8 @@ def test_location_flow_through_api(env):
     cid = setup_course(env)
     ann, bob = register(env, "1"), register(env, "2")
     sid = advance_to_first_check(env)
+    for who in (ann, bob):
+        assert who.post("/api/sessions/1/mode", json={"mode": "in_class"}).json()["result"] == "recorded"
     st = ann.get("/api/state").json()
     assert st["checks"][0]["has_point"] is True and set(st["checks"][0]) == {
         "id", "course_id", "has_point", "seconds_left", "answered"}      # no future check times
@@ -109,6 +111,7 @@ def test_full_class_close_and_export(env):
     setup_course(env)
     ann = register(env, "1")
     env.svc.scheduler.tick(run_ai=False)
+    assert ann.post("/api/sessions/1/mode", json={"mode": "in_class"}).json()["result"] == "recorded"
     from app.clock import from_str
     for sc in env.svc.db.all("SELECT * FROM spot_check ORDER BY opens_at"):
         env.clock.set(from_str(sc["opens_at"]))
@@ -124,6 +127,19 @@ def test_full_class_close_and_export(env):
     csv = env.client.get("/api/lecturer/sessions/1/export.csv", auth=AUTH)
     assert csv.headers["content-type"].startswith("text/csv") and b"was sick" in csv.content
     assert ann.get("/api/state").json()["history"][0]["status"] == "Present"
+    assert ann.get("/api/state").json()["history"][0]["course_id"] == 1
+
+
+def test_course_excel_download(env):
+    cid = setup_course(env)
+    url = f"/api/lecturer/courses/{cid}/export.xlsx"
+    assert env.client.get(url).status_code == 401
+    r = env.client.get(url, auth=AUTH)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert f"attendance-course-{cid}.xlsx" in r.headers["content-disposition"]
+    assert r.content[:2] == b"PK"
+    assert env.client.get(f"/api/lecturer/courses/{cid}/export.csv", auth=AUTH).status_code == 404
 
 
 def test_quiz_through_api_hides_answer(env):
@@ -183,24 +199,54 @@ def test_other_course_student_cannot_download_or_comment(env):
     assert eve.post("/api/comments", json={"course_id": cid, "text": "hi"}).status_code == 403
 
 
+def make_assignment(env, cid, deadline="2026-12-20T23:59"):
+    r = env.client.post(f"/api/lecturer/courses/{cid}/assignments", data={"title": "HW1", "deadline": deadline},
+                        files={"file": ("q.pdf", io.BytesIO(PDF), "application/pdf")}, auth=AUTH)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
 def test_homework_flow_and_dataset_privacy(env):
     cid = setup_course(env)
     ann = register(env, "1")
-    aid = env.client.post(f"/api/lecturer/courses/{cid}/assignments", json={"title": "HW1"}, auth=AUTH).json()["id"]
+    aid = make_assignment(env, cid)
     r = env.client.post(f"/api/lecturer/assignments/{aid}/dataset", files={"file": ("sample.pdf", io.BytesIO(PDF), "application/pdf")}, auth=AUTH)
     assert r.status_code == 201 and r.json()["neutral_id"] == "doc-1"
-    r = ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(PDF), "application/pdf")},
-                 data={"add_to_dataset": "true"})
+    r = ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(PDF), "application/pdf")})
     assert r.status_code == 202
     env.svc.runner.run_pending()
     hw = ann.get("/api/state").json()["homework"][0]
-    assert hw["submissions"][0]["status"] == "done" and "Anonymous comparison" in hw["submissions"][0]["review"]
+    assert hw["submissions"][0]["status"] == "done"
     assert "doc-" not in str(hw)
     lect = env.client.get(f"/api/lecturer/courses/{cid}/homework", auth=AUTH).json()[0]
-    assert [d["source"] for d in lect["dataset"]] == ["sample", "student"]
+    assert [d["source"] for d in lect["dataset"]] == ["sample"]
     assert ann.get("/api/lecturer/courses", ).status_code == 401           # students cannot reach lecturer routes
     bad = ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(b"nope"), "application/pdf")})
     assert bad.status_code == 400
+
+
+def test_assignment_routes(env):
+    cid = setup_course(env)
+    c2 = env.client.post("/api/lecturer/courses", json={"name": "Other"}, auth=AUTH).json()["id"]
+    env.client.post(f"/api/lecturer/courses/{c2}/students", data={"csv_text": "9,Eve"}, auth=AUTH)
+    eve = register(env, "9")
+    ann = register(env, "1")
+    aid = make_assignment(env, cid)
+    r = ann.get(f"/api/assignments/{aid}/questions")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content == PDF
+    assert eve.get(f"/api/assignments/{aid}/questions").status_code == 403
+    assert env.client.get(f"/api/lecturer/assignments/{aid}/questions", auth=AUTH).content == PDF
+    r = env.client.post(f"/api/lecturer/assignments/{aid}", data={"deadline": "2027-02-01T10:00"}, auth=AUTH)
+    assert r.json() == {"result": "updated"}
+    assert ann.get("/api/state").json()["homework"][0]["deadline"] == "2027-02-01T10:00:00"
+    assert env.client.post(f"/api/lecturer/courses/{cid}/assignments", data={"title": "x", "deadline": "2027-02-01T10:00"},
+                           auth=AUTH).status_code == 400
+    ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(PDF), "application/pdf")})
+    r = env.client.get(f"/api/lecturer/assignments/{aid}/students/1", auth=AUTH)
+    assert r.status_code == 200 and r.json()["versions"][0]["version"] == 1
+    from app.limits import cap_for
+    assert cap_for("/api/lecturer/assignments/3", env.svc.settings) == 21 * 1024 * 1024
+    assert cap_for("/api/lecturer/courses/3/assignments", env.svc.settings) == 21 * 1024 * 1024
 
 
 def test_new_device_needs_approval_through_api(env):
@@ -218,3 +264,209 @@ def test_start_now_and_sse_endpoint_requires_registration(env):
     assert r.status_code == 200
     assert env.client.post(f"/api/lecturer/courses/{cid}/start-now", json={"minutes": 10}, auth=AUTH).status_code == 400
     assert student_client(env).get("/api/events").status_code == 401
+
+
+# ---- our extras --------------------------------------------------------------------------------
+def test_sound_check_in_and_old_answer_endpoints_are_gone(env):
+    setup_course(env)
+    ann = register(env, "1")
+    wav = {"file": ("a.wav", b"RIFF" + b"x" * 100, "audio/wav")}
+    assert ann.post("/api/sound-checks/1/audio", files=wav).status_code == 404
+    assert student_client(env).post("/api/sound-checks/1/audio", files=wav).status_code == 404
+    assert env.client.post("/api/lecturer/sound-checks/1/audio", files=wav, auth=AUTH).status_code == 404
+    assert env.client.post("/api/lecturer/sessions/1/sound-check", auth=AUTH).status_code == 404
+    assert ann.post("/api/sessions/1/check-in", json={"mode": "in_class"}).status_code == 404
+    sid = advance_to_first_check(env)
+    assert ann.post(f"/api/spot-checks/{sid}/answer", json={"method": "tap"}).status_code == 404
+
+
+def test_student_login_ignores_case(env):
+    cid = env.client.post("/api/lecturer/courses", json={"name": "Mail"}, auth=AUTH).json()["id"]
+    env.client.post(f"/api/lecturer/courses/{cid}/students", data={"csv_text": "Dana.Levi@Example.com,Dana\n"}, auth=AUTH)
+    sc = student_client(env)
+    assert sc.post("/api/register", data={"student_number": "dana.levi@EXAMPLE.com"}).status_code == 200
+    assert sc.get("/api/state").json()["student"]["name"] == "Dana"
+
+
+def test_students_list_has_attendance_pct(env):
+    cid = setup_course(env)
+    rows = env.client.get(f"/api/lecturer/courses/{cid}/students", auth=AUTH).json()
+    assert [r["name"] for r in rows] == ["Ann", "Bob"]
+    assert rows[0]["attendance_pct"] is None                              # no closed session yet
+
+
+# ---- upload limits are enforced before the body is read ------------------------------------------
+def test_counted_body_over_cap_is_413_even_if_header_lies(env):
+    setup_course(env)
+    ann = register(env, "1")
+    r = ann.post("/api/assignments/1/submit", content=b"--b\r\n" + b"x" * (22 * 1024 * 1024),
+                 headers={"content-type": "multipart/form-data; boundary=b", "transfer-encoding": "chunked"})
+    assert r.status_code == 413
+
+
+def test_lecturer_upload_without_auth_is_401_before_body(env):
+    setup_course(env)
+    big = {"file": ("l.mp4", b"x" * 500_000, "video/mp4")}
+    assert env.client.post("/api/lecturer/sessions/1/video", files=big).status_code == 401
+
+
+def test_upload_caps_per_route(env):
+    setup_course(env)
+    from app.limits import cap_for
+    assert cap_for("/api/lecturer/sessions/3/video", env.svc.settings) == 501 * 1024 * 1024
+    assert cap_for("/api/assignments/3/submit", env.svc.settings) == 21 * 1024 * 1024
+    assert cap_for("/api/lecturer/assignments/3/dataset", env.svc.settings) == 21 * 1024 * 1024
+    assert cap_for("/api/lecturer/courses/1/students", env.svc.settings) is None
+    big = {"file": ("h.pdf", b"%PDF" + b"x" * (22 * 1024 * 1024), "application/pdf")}
+    assert register(env, "1").post("/api/assignments/1/submit", files=big).status_code == 413
+
+
+def test_import_students_from_excel_file(env):
+    from tests.test_xlsx_import import make_xlsx
+    cid = env.client.post("/api/lecturer/courses", json={"name": "Excel"}, auth=AUTH).json()["id"]
+    book = make_xlsx([("First", "Last", "Mail", "Group"), ("Dana", "Levi", "Dana.Levi@Example.com", 3.0),
+                      ("Omer", "Katz", "omer@example.com", 3.0)])
+    xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    r = env.client.post(f"/api/lecturer/courses/{cid}/students", auth=AUTH,
+                        files={"csv_file": ("participants.xlsx", book, xlsx)})
+    assert r.status_code == 200 and r.json() == {"imported": 2}
+    rows = env.client.get(f"/api/lecturer/courses/{cid}/students", auth=AUTH).json()
+    assert [(x["student_number"], x["name"]) for x in rows] == [("dana.levi@example.com", "Dana Levi"),
+                                                               ("omer@example.com", "Omer Katz")]
+    assert student_client(env).post("/api/register", data={"student_number": "Dana.Levi@Example.com"}).status_code == 200
+    bad = env.client.post(f"/api/lecturer/courses/{cid}/students", auth=AUTH,
+                          files={"csv_file": ("broken.xlsx", b"PK not really", xlsx)})
+    assert bad.status_code == 400 and "Excel" in bad.json()["detail"]
+
+
+def test_register_page_asks_for_an_email_not_a_number(env):
+    html = env.client.get("/student").text
+    field = html[html.index('name="student_number"') - 120: html.index('name="student_number"') + 220]
+    assert 'type="email"' in field and 'inputmode="email"' in field and 'inputmode="numeric"' not in field
+    assert "Email" in html and "student number" not in html.lower()
+    sc = student_client(env)
+    assert "email" in sc.post("/api/register", data={"student_number": "nobody@example.com"}).json()["detail"].lower()
+
+
+def test_course_online_link_round_trip(env):
+    c = env.client
+    cid = c.post("/api/lecturer/courses", json={"name": "A", "online_url": " https://zoom.us/j/1 "}, auth=AUTH).json()["id"]
+    rows = c.get("/api/lecturer/courses", auth=AUTH).json()
+    assert rows[0]["online_url"] == "https://zoom.us/j/1"
+    r = c.post(f"/api/lecturer/courses/{cid}/online-link", json={"online_url": "code 7"}, auth=AUTH)
+    assert r.status_code == 200, r.text
+    assert c.get("/api/lecturer/courses", auth=AUTH).json()[0]["online_url"] == "code 7"
+    assert c.post(f"/api/lecturer/courses/{cid}/online-link", json={"online_url": "x" * 501}, auth=AUTH).status_code == 400
+    assert c.post("/api/lecturer/courses/999/online-link", json={"online_url": "x"}, auth=AUTH).status_code == 400
+    cid2 = c.post("/api/lecturer/courses", json={"name": "B"}, auth=AUTH).json()["id"]
+    assert [r["online_url"] for r in c.get("/api/lecturer/courses", auth=AUTH).json() if r["id"] == cid2] == [""]
+
+
+# ---- choose in class or online ---------------------------------------------------------------------
+def test_mode_choice_flow_and_where_column(env):
+    cid = setup_course(env)
+    env.client.post("/api/lecturer/courses/%d/students" % cid, data={"csv_text": "3,Cy"}, auth=AUTH)
+    env.client.post(f"/api/lecturer/courses/{cid}/online-link", json={"online_url": "https://zoom.us/j/9"}, auth=AUTH)
+    ann, bob, cy = register(env, "1"), register(env, "2"), register(env, "3")
+    sid = advance_to_first_check(env)
+    st = ann.get("/api/state").json()
+    assert st["sessions"][0]["mode"] is None and st["checks"] == []
+    assert ann.post(f"/api/spot-checks/{sid}/respond", json={}).json()["reason"] == "choose_first"
+    r = ann.post("/api/sessions/1/mode", json={"mode": "online"}).json()
+    assert r["result"] == "recorded" and r["online_url"] == "https://zoom.us/j/9"
+    assert ann.post("/api/sessions/1/mode", json={"mode": "in_class"}).json()["reason"] == "already_chosen"
+    assert ann.get("/api/state").json()["sessions"][0]["online_url"] == "https://zoom.us/j/9"
+    assert ann.post(f"/api/spot-checks/{sid}/respond", json={}).json()["reason"] == "online_student"
+    assert bob.post("/api/sessions/1/mode", json={"mode": "in_class"}).json()["result"] == "recorded"
+    assert bob.get("/api/state").json()["checks"][0]["id"] == sid
+    assert bob.get("/api/state").json()["sessions"][0]["answered"] == 0
+    assert bob.post(f"/api/spot-checks/{sid}/respond", json={}).json()["result"] == "recorded"
+    assert bob.get("/api/state").json()["sessions"][0]["answered"] == 1
+    rows = {r["name"]: r["where"] for r in env.client.get("/api/lecturer/sessions/1/attendance", auth=AUTH).json()["rows"]}
+    assert rows == {"Ann": "online", "Bob": "in_class", "Cy": None}
+    assert cy.get("/api/state").json()["sessions"][0]["mode"] is None
+
+
+def test_reset_choice_and_auth(env):
+    setup_course(env)
+    ann = register(env, "1")
+    advance_to_first_check(env)
+    assert student_client(env).post("/api/sessions/1/mode", json={"mode": "online"}).status_code == 401
+    ann.post("/api/sessions/1/mode", json={"mode": "online"})
+    url = "/api/lecturer/sessions/1/students/1/reset-choice"
+    assert ann.post(url).status_code == 401
+    assert env.client.post(url, auth=AUTH).json() == {"result": "ok"}
+    assert ann.get("/api/state").json()["sessions"][0]["mode"] is None
+    assert ann.post("/api/sessions/1/mode", json={"mode": "in_class"}).json()["result"] == "recorded"
+    env.clock.set(datetime(2026, 11, 10, 10, 0, 0))
+    env.svc.scheduler.tick(run_ai=False)
+    assert env.client.post(url, auth=AUTH).status_code == 400
+
+
+def test_course_page_is_served_to_anyone(env):
+    r = env.client.get("/course/1")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert 'id="register"' in r.text and "student.js" in r.text
+    assert env.client.get("/course/abc").status_code in (404, 422)
+
+
+def test_state_lists_both_courses_with_session_open(env):
+    cid = setup_course(env)
+    c2 = env.client.post("/api/lecturer/courses", json={"name": "Other"}, auth=AUTH).json()["id"]
+    env.client.post(f"/api/lecturer/courses/{c2}/students", data={"csv_text": "1,Ann"}, auth=AUTH)
+    ann = register(env, "1")
+    env.svc.scheduler.tick(run_ai=False)                   # opens the OOP session (Tuesday 09:00)
+    st = ann.get("/api/state").json()
+    assert {c["id"]: c["session_open"] for c in st["courses"]} == {cid: True, c2: False}
+    assert [s["course_id"] for s in st["sessions"]] == [cid]
+    assert all("course_id" in h for h in st["history"])
+
+
+def test_empty_file_part_counts_as_no_file(env):
+    cid = setup_course(env)
+    aid = make_assignment(env, cid)
+    empty = {"file": ("", io.BytesIO(b""), "application/octet-stream")}
+    r = env.client.post(f"/api/lecturer/assignments/{aid}", data={"deadline": "2027-02-01T10:00"}, files=empty,
+                        auth=AUTH)
+    assert r.status_code == 200, r.text
+    assert env.client.get(f"/api/lecturer/assignments/{aid}/questions", auth=AUTH).content == PDF
+    r = env.client.post(f"/api/lecturer/courses/{cid}/assignments",
+                        data={"title": "x", "deadline": "2027-02-01T10:00"}, files=empty, auth=AUTH)
+    assert r.status_code == 400 and "a questions file is required" in r.text
+
+
+def test_state_endpoint_never_leaks_similarity(env):
+    cid = setup_course(env)
+    ann = register(env, "1")
+    aid = make_assignment(env, cid)
+    ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(PDF), "application/pdf")})
+    env.svc.runner.run_pending()
+    text = ann.get("/api/state").text
+    assert "similarity" not in text.lower() and "Compared with" not in text
+    v = env.client.get(f"/api/lecturer/assignments/{aid}/students/1", auth=AUTH).json()["versions"][0]
+    assert "Compared with" in v["similarity_text"]
+
+
+def test_recheck_route(env):
+    cid = setup_course(env)
+    ann = register(env, "1")
+    aid = make_assignment(env, cid)
+    ann.post(f"/api/assignments/{aid}/submit", files={"file": ("hw.pdf", io.BytesIO(PDF), "application/pdf")})
+    sid = env.svc.db.one("SELECT id FROM homework_submission")["id"]
+    assert env.client.post(f"/api/lecturer/submissions/{sid}/recheck", auth=AUTH).status_code == 400
+    env.svc.runner.run_pending()
+    r = env.client.post(f"/api/lecturer/submissions/{sid}/recheck", auth=AUTH)
+    assert r.status_code == 200 and r.json() == {"result": "pending"}
+
+
+def test_text_decoding_error_is_logged_and_not_shown_raw(env, caplog):
+    cid = setup_course(env)
+
+    def boom(*a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xb5", 0, 1, "invalid start byte")
+    env.svc.homework.create_assignment = boom
+    with caplog.at_level("ERROR", logger="uvicorn.error"):
+        r = env.client.post(f"/api/lecturer/courses/{cid}/assignments", data={"title": "HW", "deadline": "2026-12-20T23:59"},
+                            files={"file": ("q.pdf", io.BytesIO(PDF), "application/pdf")}, auth=AUTH)
+    assert r.status_code == 400 and "codec" not in r.json()["detail"]
+    assert any("text decoding error" in rec.getMessage() and rec.exc_info for rec in caplog.records)

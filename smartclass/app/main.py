@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import random
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from .events import EventHub
 from .files import FileService
 from .homework import HomeworkService
 from .jobs import AiJobRunner
+from .limits import UploadLimits
 from .polls import PollService
 from .scheduler import Scheduler
 from .summaries import SummaryService
@@ -35,7 +37,7 @@ class Settings:
     gemini_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"))
     ai_mode: str = field(default_factory=lambda: os.environ.get("AI_MODE", "auto"))   # auto | fake | gemini
-    max_pdf_mb: int = 10
+    max_pdf_mb: int = 20
     max_video_mb: int = 500
 
 
@@ -85,11 +87,17 @@ def create_app(settings=None, clock=None, ai=None, rng=None, run_scheduler=True)
 
     app = FastAPI(title="Smart Classroom", lifespan=lifespan)
     app.state.svc = svc
+    app.add_middleware(UploadLimits, get_settings=lambda: svc.settings)
     app.state.templates = Jinja2Templates(directory=str(HERE / "templates"))
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     @app.exception_handler(ValueError)
     async def _bad(request: Request, exc: ValueError):
+        if isinstance(exc, UnicodeError):          # not a message meant for people: log where it came from
+            logging.getLogger("uvicorn.error").error(
+                "text decoding error on %s %s", request.method, request.url.path, exc_info=exc)
+            return JSONResponse({"detail": "The server could not read the upload as text. "
+                                           "It was logged; please tell the developer."}, status_code=400)
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @app.exception_handler(PermissionError)

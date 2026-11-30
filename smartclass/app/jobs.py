@@ -37,10 +37,22 @@ class AiJobRunner:
                 if not job:
                     break
                 try:
-                    files = self.homework.files
-                    text = self.ai.review_homework(files.path_of(job["pdf_path"]),
-                                                   self.homework.dataset_for(job["assignment_id"]))
-                    self.homework.mark_done(job["id"], self.homework.redact(text))
+                    hw = self.homework
+                    try:
+                        questions = hw.questions_path(job["assignment_id"])
+                    except LookupError:
+                        questions = None
+                    comparison = hw.comparison_for(job["id"])
+                    own = hw.files.path_of(job["pdf_path"])
+                    needed = own.stat().st_size + (questions.stat().st_size if questions else 0)
+                    if needed > hw.MAX_COMPARE_BYTES:         # one AI request cannot carry more
+                        raise AiError("the questions file and the student's work are too large for the AI check "
+                                      f"({hw.MAX_COMPARE_BYTES // (1024 * 1024)} MB in total)")
+                    review, similarity = self.ai.review_homework(hw.files.path_of(job["pdf_path"]),
+                                                                 comparison, questions)
+                    n = len(comparison)
+                    note = f"Compared with {n} work{'s' if n != 1 else ''}. " + hw.redact(similarity)
+                    hw.mark_done(job["id"], hw.redact(review), note)
                 except Exception as e:
                     self.homework.mark_failed(job["id"], e if isinstance(e, AiError) else f"unexpected error: {e}")
                 done += 1

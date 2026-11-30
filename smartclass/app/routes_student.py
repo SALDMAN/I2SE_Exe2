@@ -24,7 +24,8 @@ def _https(request: Request) -> bool:
 
 
 @router.get("/student")
-def student_page(request: Request):
+@router.get("/course/{course_id}")
+def student_page(request: Request, course_id: int | None = None):
     return request.app.state.templates.TemplateResponse(request, "student.html", {})
 
 
@@ -34,11 +35,11 @@ def register(request: Request, student_number: str = Form("")):
     result, token, login = svc.courses.register_device(student_number, request.cookies.get("dt"))
     if result == "unknown":
         return JSONResponse({"result": "unknown",
-                             "detail": "This student number is not on a course list. Ask your lecturer."},
+                             "detail": "This email address is not on a course list. Ask your lecturer."},
                             status_code=404)
     if result == "needs_approval":
         return JSONResponse({"result": "needs_approval",
-                             "detail": "This number is already registered on another device. "
+                             "detail": "This email is already registered on another device. "
                                        "Ask your lecturer to approve a new device."}, status_code=409)
     resp = JSONResponse({"result": result})
     for name, value in (("dt", token), ("lid", login)):
@@ -55,6 +56,7 @@ def state(request: Request, student=Depends(current_student)):
     return {
         "student": {"name": student["name"], "number": student["student_number"]},
         "courses": courses,
+        "sessions": svc.att.student_sessions(student),
         "checks": svc.att.student_checks(student),
         "polls": svc.polls.student_view(student),
         "popups": svc.comments.active_popups(student),
@@ -63,6 +65,15 @@ def state(request: Request, student=Depends(current_student)):
         "homework": svc.homework.assignments_for_student(student),
         "history": svc.att.student_history(student),
     }
+
+
+class ModeIn(BaseModel):
+    mode: str
+
+
+@router.post("/api/sessions/{session_id}/mode")
+def choose_mode(session_id: int, body: ModeIn, request: Request, student=Depends(current_student)):
+    return svc_of(request).att.choose_mode(student, session_id, body.mode)
 
 
 class Respond(BaseModel):
@@ -106,10 +117,26 @@ def recording(summary_id: int, request: Request, student=Depends(current_student
     return FileResponse(path, media_type="video/mp4", filename=f"lecture-{summary_id}.mp4")
 
 
+@router.get("/api/assignments/{assignment_id}/questions")
+def assignment_questions(assignment_id: int, request: Request, student=Depends(current_student)):
+    path = svc_of(request).homework.questions_path(assignment_id, student)
+    if not path.exists():
+        raise LookupError("the questions file is missing")
+    return FileResponse(path, media_type="application/pdf", filename=f"questions-{assignment_id}.pdf")
+
+
+@router.get("/api/submissions/{submission_id}/file")
+def submission_file(submission_id: int, request: Request, student=Depends(current_student)):
+    path, version = svc_of(request).homework.submission_file(submission_id, student)
+    if not path.exists():
+        raise LookupError("the homework file is missing")
+    return FileResponse(path, media_type="application/pdf", filename=f"homework-v{version}.pdf")
+
+
 @router.post("/api/assignments/{assignment_id}/submit", status_code=202)
 def submit_homework(assignment_id: int, request: Request, file: UploadFile = File(...),
-                    add_to_dataset: bool = Form(False), student=Depends(current_student)):
-    sid = svc_of(request).homework.submit(student, assignment_id, file.file, add_to_dataset)
+                    student=Depends(current_student)):
+    sid = svc_of(request).homework.submit(student, assignment_id, file.file)
     return {"submission_id": sid, "status": "pending"}
 
 

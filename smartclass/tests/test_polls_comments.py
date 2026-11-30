@@ -122,3 +122,11 @@ def test_popup_hides_author_and_dismisses(w):
     w.comments.dismiss(b)
     assert w.comments.active_popups(w.st["1"]) == []
     assert w.comments.active_popups(w.st["3"]) == []      # other course sees nothing
+
+
+def test_student_poll_views_carry_course_id(w):
+    w.att.open_due_sessions(w.clock.now())
+    pid = w.polls.create_poll(w.cid, "Q?", ["a", "b"])
+    assert w.polls.student_view(w.st["1"])["open"][0]["course_id"] == w.cid
+    w.polls.close_poll(pid)
+    assert w.polls.student_view(w.st["1"])["closed"][0]["course_id"] == w.cid

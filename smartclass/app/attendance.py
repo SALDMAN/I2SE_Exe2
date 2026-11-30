@@ -1,12 +1,13 @@
 import random
 from datetime import datetime, timedelta
 
-from . import csvio
+from . import csvio, xlsxio
 from .clock import from_str, to_str
 from .db import IntegrityError
 from .location import LocationChecker
 
-STATUSES = ("Present", "Partial", "Absent", "Flagged")
+STATUSES = ("Present", "Partial", "Absent", "Flagged", "Online")
+MODES = ("in_class", "online")
 
 
 class AttendanceService:
@@ -154,7 +155,11 @@ class AttendanceService:
         session = self.db.one("SELECT * FROM session WHERE id=?", (sc["session_id"],))
         inside, dist = self.locator.is_inside(lat, lng, session)
         if not inside:
-            return {"result": "outside", "reason": "not_inside_radius" if dist is not None else "no_location"}
+            if dist is None:
+                return {"result": "outside", "reason": "no_location"}
+            # the distance is shown to the student so a too small radius can be spotted; no coordinates are returned
+            return {"result": "outside", "reason": "not_inside_radius",
+                    "distance_m": int(round(dist)), "radius_m": int(round(session["radius_m"]))}
         return self._record(student, spot_check_id, "location", dist)
 
     def _validate(self, student, spot_check_id):
@@ -162,6 +167,11 @@ class AttendanceService:
                          "JOIN session s ON s.id=sc.session_id WHERE sc.id=?", (spot_check_id,))
         if not sc:
             return {"result": "rejected", "reason": "unknown_check"}
+        mode = self._mode_of(sc["session_id"], student["id"])
+        if mode is None:
+            return {"result": "rejected", "reason": "choose_first"}
+        if mode == "online":
+            return {"result": "rejected", "reason": "online_student"}
         if not student["device_token"]:
             return {"result": "rejected", "reason": "no_device_token"}
         if not self.db.one("SELECT 1 FROM enrollment WHERE course_id=? AND student_id=?",
@@ -185,6 +195,68 @@ class AttendanceService:
         self.hub.publish("lecturer", "table_changed", {"session_id": sc["session_id"]})
         return {"result": "recorded", "method": method}
 
+    # ---- where: in class or online -----------------------------------------------------------------
+    def _mode_of(self, session_id, student_id):
+        row = self.db.one("SELECT mode FROM session_mode WHERE session_id=? AND student_id=?",
+                          (session_id, student_id))
+        return row["mode"] if row else None
+
+    def choose_mode(self, student, session_id, mode):
+        if mode not in MODES:
+            return {"result": "rejected", "reason": "bad_mode"}
+        s = self.db.one("SELECT * FROM session WHERE id=?", (session_id,))
+        if not s:
+            return {"result": "rejected", "reason": "unknown_session"}
+        if s["status"] != "open":
+            return {"result": "rejected", "reason": "session_closed"}
+        if not self.db.one("SELECT 1 FROM enrollment WHERE course_id=? AND student_id=?",
+                           (s["course_id"], student["id"])):
+            return {"result": "rejected", "reason": "not_enrolled"}
+        try:
+            self.db.execute("INSERT INTO session_mode(session_id, student_id, mode, chosen_at) VALUES (?,?,?,?)",
+                            (session_id, student["id"], mode, to_str(self.clock.now())))
+        except IntegrityError:
+            return {"result": "rejected", "reason": "already_chosen"}
+        self._refresh_record(session_id, student["id"])
+        self.hub.publish("lecturer", "table_changed", {"session_id": session_id})
+        url = None
+        if mode == "online":
+            url = self.db.one("SELECT online_url FROM course WHERE id=?", (s["course_id"],))["online_url"] or ""
+        return {"result": "recorded", "mode": mode, "online_url": url}
+
+    def reset_choice(self, session_id, student_id):
+        s = self.db.one("SELECT * FROM session WHERE id=?", (session_id,))
+        if not s or s["status"] != "open":
+            raise ValueError("the session is not open")
+        if not self.db.one("SELECT 1 FROM enrollment WHERE course_id=? AND student_id=?",
+                           (s["course_id"], student_id)):
+            raise ValueError("the student is not enrolled in this course")
+        self.db.execute("DELETE FROM session_mode WHERE session_id=? AND student_id=?", (session_id, student_id))
+        self._refresh_record(session_id, student_id)
+        self.hub.publish("lecturer", "table_changed", {"session_id": session_id})
+
+    def _refresh_record(self, session_id, student_id):
+        """Records are made at close; only update when one already exists."""
+        if self.db.one("SELECT 1 FROM attendance_record WHERE session_id=? AND student_id=?",
+                       (session_id, student_id)):
+            self.compute_statuses(session_id)
+
+    def student_sessions(self, student):
+        out = []
+        for s in self.db.all(
+                "SELECT s.id, s.course_id, c.name, c.online_url FROM session s "
+                "JOIN course c ON c.id=s.course_id "
+                "JOIN enrollment e ON e.course_id=s.course_id AND e.student_id=? "
+                "WHERE s.status='open' ORDER BY s.id", (student["id"],)):
+            mode = self._mode_of(s["id"], student["id"])
+            answered = self.db.one(
+                "SELECT COUNT(*) c FROM response r JOIN spot_check sc ON sc.id=r.spot_check_id "
+                "WHERE sc.session_id=? AND r.student_id=?", (s["id"], student["id"]))["c"]
+            out.append({"session_id": s["id"], "course_id": s["course_id"], "course": s["name"], "mode": mode,
+                        "answered": answered,
+                        "online_url": (s["online_url"] or "") if mode == "online" else None})
+        return out
+
     # ---- status -----------------------------------------------------------------------------------
     def compute_statuses(self, session_id):
         s = self.db.one("SELECT * FROM session WHERE id=?", (session_id,))
@@ -193,9 +265,11 @@ class AttendanceService:
         course = self.db.one("SELECT * FROM course WHERE id=?", (s["course_id"],))
         total = self.db.one("SELECT COUNT(*) c FROM spot_check WHERE session_id=?", (session_id,))["c"]
         need = min(course["n"], total) if total else 0
-        resp = self.db.all(
+        online = {r["student_id"] for r in self.db.all(
+            "SELECT student_id FROM session_mode WHERE session_id=? AND mode='online'", (session_id,))}
+        resp = [r for r in self.db.all(
             "SELECT r.student_id, r.device_token FROM response r JOIN spot_check sc ON sc.id=r.spot_check_id "
-            "WHERE sc.session_id=?", (session_id,))
+            "WHERE sc.session_id=?", (session_id,)) if r["student_id"] not in online]
         tokens_of, students_of = {}, {}
         for r in resp:
             tokens_of.setdefault(r["student_id"], set()).add(r["device_token"])
@@ -211,7 +285,9 @@ class AttendanceService:
         for e in enrolled:
             sid = e["student_id"]
             answered = counts.get(sid, 0)
-            if sid in flagged:
+            if sid in online:
+                status = "Online"
+            elif sid in flagged:
                 status = "Flagged"
             elif answered == 0:
                 status = "Absent"
@@ -251,8 +327,12 @@ class AttendanceService:
                 "WHERE sc.session_id=? AND r.student_id=?", (session_id, st["id"]))
             rec = self.db.one("SELECT * FROM attendance_record WHERE session_id=? AND student_id=?",
                               (session_id, st["id"]))
+            where = self._mode_of(session_id, st["id"])
+            if where == "online":
+                resp = []                      # an online student's answers are ignored
             rows.append({
                 "student_id": st["id"], "student_number": st["student_number"], "name": st["name"],
+                "where": where,
                 "answered": len(resp), "total": total,
                 "by_location": sum(1 for r in resp if r["method"] == "location"),
                 "by_tap": sum(1 for r in resp if r["method"] == "tap"),
@@ -266,19 +346,30 @@ class AttendanceService:
         return [dict(r) for r in self.db.all(
             "SELECT * FROM session WHERE course_id=? ORDER BY id DESC", (course_id,))]
 
+    def counted_sessions(self, course_id):
+        """Closed lectures that count: a check opened, or someone chose a mode (oldest first)."""
+        return [r["id"] for r in self.db.all(
+            "SELECT s.id FROM session s WHERE s.course_id=? AND s.status='closed' AND ("
+            " EXISTS (SELECT 1 FROM spot_check sc WHERE sc.session_id=s.id "
+            "  AND sc.status IN ('open','closed') AND sc.opens_at < s.\"end\")"
+            " OR EXISTS (SELECT 1 FROM session_mode m WHERE m.session_id=s.id)) ORDER BY s.id", (course_id,))]
+
+    @staticmethod
+    def attendance_rate(present_or_online, counted):
+        return round(100 * present_or_online / counted) if counted else None
+
     def course_percentages(self, course_id):
-        """Share of closed sessions where the student's effective status was Present (FR-6.2)."""
-        closed = [r["id"] for r in self.db.all(
-            "SELECT id FROM session WHERE course_id=? AND status='closed'", (course_id,))]
+        """Share of counted lectures where the effective status was Present or Online."""
+        counted = self.counted_sessions(course_id)
         out = {}
         for st in self.db.all("SELECT student_id FROM enrollment WHERE course_id=?", (course_id,)):
-            present = 0
-            for sid in closed:
+            n = 0
+            for sid in counted:
                 rec = self.db.one("SELECT * FROM attendance_record WHERE session_id=? AND student_id=?",
                                   (sid, st["student_id"]))
-                if rec and (rec["override_status"] or rec["status"]) == "Present":
-                    present += 1
-            out[st["student_id"]] = round(100 * present / len(closed)) if closed else None
+                if rec and (rec["override_status"] or rec["status"]) in ("Present", "Online"):
+                    n += 1
+            out[st["student_id"]] = self.attendance_rate(n, len(counted))
         return out
 
     def export_session(self, session_id) -> bytes:
@@ -288,14 +379,37 @@ class AttendanceService:
             [[r["student_number"], r["name"], r["answered"], r["total"], r["status"] or "", r["override_note"] or ""]
              for r in t["rows"]])
 
-    def export_course(self, course_id) -> bytes:
-        rows = []
-        for s in self.db.all("SELECT * FROM session WHERE course_id=? AND status='closed' ORDER BY id", (course_id,)):
-            for r in self.session_table(s["id"])["rows"]:
-                rows.append([s["start"], r["student_number"], r["name"], r["answered"], r["total"],
-                             r["status"] or "", r["override_note"] or ""])
-        return csvio.to_csv_bytes(
-            ["session_start", "student_number", "name", "answered", "total", "status", "override_note"], rows)
+    def export_course_xlsx(self, course_id) -> bytes:
+        """One row per student, one column per counted lecture (oldest first); overrides on a second sheet."""
+        counted = self.counted_sessions(course_id)
+        students = self.db.all(
+            "SELECT st.id, st.student_number, st.name FROM student st JOIN enrollment e ON e.student_id=st.id "
+            "WHERE e.course_id=? ORDER BY st.student_number", (course_id,))
+        by_id = {s["id"]: s for s in students}
+        labels, cells, overrides = [], {}, []
+        for sid in counted:
+            start = self.db.one("SELECT start FROM session WHERE id=?", (sid,))["start"]
+            label = f"{start[:10]} {start[11:16]}"
+            labels.append(label)
+            for r in self.session_table(sid)["rows"]:
+                cells[(sid, r["student_id"])] = (r["status"] or "Absent", False)
+            for rec in self.db.all(
+                    "SELECT student_id, override_status, override_note FROM attendance_record "
+                    "WHERE session_id=? AND override_status IS NOT NULL", (sid,)):
+                if rec["student_id"] in by_id:
+                    cells[(sid, rec["student_id"])] = (rec["override_status"], True)
+                    st = by_id[rec["student_id"]]
+                    overrides.append([label, st["student_number"], st["name"], rec["override_status"],
+                                      rec["override_note"] or ""])
+        rows = [["Email", "Name"] + labels + list(STATUSES) + ["Attendance rate"]]
+        for st in students:
+            got = [cells.get((sid, st["id"]), ("Absent", False)) for sid in counted]
+            plain = [g[0] for g in got]
+            ok = plain.count("Present") + plain.count("Online")
+            rows.append([st["student_number"], st["name"]] + [g[0] + ("*" if g[1] else "") for g in got]
+                        + [plain.count(s) for s in STATUSES] + [self.attendance_rate(ok, len(counted))])
+        return xlsxio.write_xlsx([("Attendance", rows),
+                                  ("Overrides", [["Lecture", "Email", "Name", "Status", "Reason"]] + overrides)])
 
     def student_checks(self, student):
         """What the student page needs: open checks (no future times), and the open sessions."""
@@ -306,7 +420,9 @@ class AttendanceService:
                 "(s.lat IS NOT NULL AND s.lng IS NOT NULL AND s.radius_m IS NOT NULL) AS has_point "
                 "FROM spot_check sc JOIN session s ON s.id=sc.session_id "
                 "JOIN enrollment e ON e.course_id=s.course_id AND e.student_id=? "
-                "WHERE s.status='open' AND sc.opens_at<=? AND sc.closes_at>?", (student["id"], now, now)):
+                "JOIN session_mode m ON m.session_id=s.id AND m.student_id=? AND m.mode='in_class' "
+                "WHERE s.status='open' AND sc.opens_at<=? AND sc.closes_at>?",
+                (student["id"], student["id"], now, now)):
             resp = self.db.one("SELECT method FROM response WHERE spot_check_id=? AND student_id=?",
                                (sc["id"], student["id"]))
             out.append({"id": sc["id"], "course_id": sc["course_id"], "has_point": bool(sc["has_point"]),
@@ -318,9 +434,9 @@ class AttendanceService:
         """The student's own results per closed session."""
         out = []
         for r in self.db.all(
-                "SELECT ar.*, s.start, c.name AS course FROM attendance_record ar "
+                "SELECT ar.*, s.start, s.course_id, c.name AS course FROM attendance_record ar "
                 "JOIN session s ON s.id=ar.session_id JOIN course c ON c.id=s.course_id "
                 "WHERE ar.student_id=? ORDER BY s.id DESC LIMIT 20", (student["id"],)):
-            out.append({"course": r["course"], "start": r["start"], "answered": r["answered"], "total": r["total"],
+            out.append({"course_id": r["course_id"], "course": r["course"], "start": r["start"], "answered": r["answered"], "total": r["total"],
                         "status": r["override_status"] or r["status"]})
         return out

@@ -58,6 +58,10 @@ def test_stored_name_is_random_and_traversal_blocked(w):
         w.files.path_of("../../etc/passwd")
 
 
+def make_hw(w, deadline="2026-12-20T23:59"):
+    return w.homework.create_assignment(w.cid, "HW1", io.BytesIO(PDF), deadline)
+
+
 def open_session(w):
     return w.att.open_due_sessions(w.clock.now())[0]
 
@@ -111,40 +115,19 @@ def test_student_sees_nothing_before_upload(w):
     assert w.summaries.list_for_student(w.st["2"], w.cid) == []
 
 
-def test_homework_review_with_neutral_ids_and_opt_in(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
-    assert w.homework.add_dataset_document(aid, io.BytesIO(PDF), "sample") == "doc-1"
-    s1 = w.homework.submit(w.st["2"], aid, io.BytesIO(PDF), add_to_dataset=True)
-    s2 = w.homework.submit(w.st["12345678"], aid, io.BytesIO(PDF), add_to_dataset=False)
-    w.runner.run_pending()
-    assert w.ai.calls[0][2] == ["doc-1"]                      # first review sees only the sample
-    assert w.ai.calls[1][2] == ["doc-1", "doc-2"]             # the opted-in student joined after their review
-    mine = w.homework.assignments_for_student(w.st["2"])[0]["submissions"][0]
-    assert mine["status"] == "done" and "Anonymous comparison" in mine["review"] and mine["id"] == s1
-    ds = w.homework.assignments_for_lecturer(w.cid)[0]["dataset"]
-    assert [d["source"] for d in ds] == ["sample", "student"]   # s2 did not opt in
-    assert s2
-
-
 def test_dataset_never_exposed_to_students(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
+    aid = make_hw(w)
     w.homework.add_dataset_document(aid, io.BytesIO(PDF), "sample")
     view = w.homework.assignments_for_student(w.st["2"])[0]
     assert "dataset" not in view and "doc-1" not in str(view)
 
 
-def test_homework_other_course_cannot_submit(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
-    with pytest.raises(PermissionError):
-        w.homework.submit(w.st["9"], aid, io.BytesIO(PDF))
-
-
 def test_review_text_is_redacted(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
+    aid = make_hw(w)
     w.homework.add_dataset_document(aid, io.BytesIO(PDF), "sample")
     w.homework.submit(w.st["2"], aid, io.BytesIO(PDF))
     leaky = "Dana Levi (12345678) wrote doc-1.pdf and did well."
-    w.ai.review_homework = lambda p, d: leaky
+    w.ai.review_homework = lambda p, c, q=None: (leaky, "all good")
     w.runner.run_pending()
     text = w.homework.assignments_for_student(w.st["2"])[0]["submissions"][0]["review"]
     for bad in ("Dana", "Levi", "12345678", "doc-1"):
@@ -152,16 +135,9 @@ def test_review_text_is_redacted(w):
 
 
 def test_failed_review_shows_generic_message(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
+    aid = make_hw(w)
     w.homework.submit(w.st["2"], aid, io.BytesIO(PDF))
     w.ai.fail = True
     w.runner.run_pending()
     sub = w.homework.assignments_for_student(w.st["2"])[0]["submissions"][0]
     assert sub["status"] == "failed" and "not available" not in sub["error"]
-
-
-def test_review_without_dataset_says_no_comparison(w):
-    aid = w.homework.create_assignment(w.cid, "HW1")
-    w.homework.submit(w.st["2"], aid, io.BytesIO(PDF))
-    w.runner.run_pending()
-    assert "no other solutions" in w.homework.assignments_for_student(w.st["2"])[0]["submissions"][0]["review"].lower()

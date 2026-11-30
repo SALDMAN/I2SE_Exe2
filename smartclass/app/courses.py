@@ -14,7 +14,7 @@ class CourseService:
         self.clock = clock
 
     # ---- courses and lectures -------------------------------------------------
-    def create_course(self, name, m=4, n=3, window_seconds=60):
+    def create_course(self, name, m=4, n=3, window_seconds=60, online_url=""):
         name = (name or "").strip()
         if not name:
             raise ValueError("course name is required")
@@ -24,8 +24,22 @@ class CourseService:
             raise ValueError("N must be 1 to M")
         if not (10 <= window_seconds <= 600):
             raise ValueError("window must be 10 to 600 seconds")
-        return self.db.execute("INSERT INTO course(name, m, n, window_seconds) VALUES (?,?,?,?)",
-                               (name, m, n, window_seconds))
+        online_url = self._clean_online_url(online_url)
+        return self.db.execute("INSERT INTO course(name, m, n, window_seconds, online_url) VALUES (?,?,?,?,?)",
+                               (name, m, n, window_seconds, online_url))
+
+    @staticmethod
+    def _clean_online_url(text):
+        text = (text or "").strip()
+        if len(text) > 500:
+            raise ValueError("the meeting link or code is too long (500 characters at most)")
+        return text
+
+    def set_online_url(self, course_id, online_url):
+        online_url = self._clean_online_url(online_url)
+        if not self.db.one("SELECT 1 FROM course WHERE id=?", (course_id,)):
+            raise ValueError("unknown course")
+        self.db.execute("UPDATE course SET online_url=? WHERE id=?", (online_url, course_id))
 
     def add_lecture(self, course_id, weekday, start_time, end_time, lat=None, lng=None, radius_m=None):
         if not self.db.one("SELECT 1 FROM course WHERE id=?", (course_id,)):
@@ -61,9 +75,12 @@ class CourseService:
 
     # ---- students -----------------------------------------------------------------
     def import_students(self, course_id, text):
+        return self.import_rows(course_id, csvio.parse_students(text))
+
+    def import_rows(self, course_id, rows):
+        """Enrol [(student_number, name)] in the course, all or nothing (the rows are already validated)."""
         if not self.db.one("SELECT 1 FROM course WHERE id=?", (course_id,)):
             raise ValueError("unknown course")
-        rows = csvio.parse_students(text)          # validates everything first
         with self.db.transaction():
             for number, name in rows:
                 self.db.execute(
@@ -93,7 +110,8 @@ class CourseService:
     def register_device(self, student_number, cookie_token=None):
         """Returns (result, device_token, login_id). result: registered | relogin | needs_approval | unknown.
         A new login always replaces the previous login id (FR-2.4)."""
-        s = self.db.one("SELECT * FROM student WHERE student_number=?", ((student_number or "").strip(),))
+        s = self.db.one("SELECT * FROM student WHERE lower(student_number)=?",
+                        ((student_number or "").strip().lower(),))
         if not s:
             return "unknown", None, None
         login_id = secrets.token_urlsafe(16)

@@ -1,7 +1,7 @@
 """Live test against a real server process (WP11, NFR-1/NFR-2).
 
 Starts the server on a temporary database, creates N students, opens a 1-minute session, waits for the
-spot check to arrive over SSE, then sends N answers at once and reports the response times.
+spot check to arrive over SSE, then (after each student chose In class) sends N answers at once and reports the response times.
     python tools/load_test.py [N]
 """
 import asyncio
@@ -62,6 +62,9 @@ async def main():
             opened = time.perf_counter()
             r = await admin.post(f"/api/lecturer/courses/{cid}/start-now", json={"minutes": 1}, auth=AUTH)
             print("session:", r.json())
+            sid = r.json()["session_id"]
+            modes = await asyncio.gather(*[c.post(f"/api/sessions/{sid}/mode", json={"mode": "in_class"}) for c in clients])
+            print("students chose in class:", sum(1 for m in modes if m.json().get("result") == "recorded"), "of", N)
             await asyncio.wait(listeners, timeout=15)
             lat = sorted(arrived[i] - opened for i in arrived)
             print(f"SSE: {len(arrived)}/{N} students were told about the spot check; "

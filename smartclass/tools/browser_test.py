@@ -99,6 +99,8 @@ try:
         r = api.get("/api/lecturer/courses").json()
         slot_id = r[0]["slots"][0]["id"]
         api.post(f"/api/lecturer/courses/{r[0]['id']}/start-now", json={"minutes": 1, "slot_id": slot_id})
+        for pg in (ann, bob, cy):                       # each student must choose In class before a check shows
+            pg.get_by_role("button", name="I'm in class").click()
         ann.wait_for_selector("#checks .note.ok", timeout=15000)
         check("student in class: answered automatically by location", "automatically" in ann.inner_text("#checks"))
         bob.wait_for_selector("#checks .check", timeout=15000)
@@ -158,21 +160,26 @@ try:
         # ---------------- homework
         lec.click("#tabs button[data-tab=homework]")
         lec.fill("#newassign input[name=title]", "Homework 1")
+        lec.set_input_files("#newassign input[type=file]", str(PDF))
+        lec.fill("#newassign input[name=deadline]", "2099-12-31T23:59")
         lec.click("#newassign button")
         lec.wait_for_selector("#homeworklist form", timeout=10000)
-        lec.set_input_files("#homeworklist input[type=file]", str(PDF))
-        lec.click("#homeworklist form button")
+        lec.set_input_files("#homeworklist form:has-text('Add a sample solution') input[type=file]", str(PDF))
+        lec.click("#homeworklist form:has-text('Add a sample solution') button")
         lec.wait_for_function("document.querySelector('#homeworklist').innerText.includes('doc-1')", timeout=10000)
         check("homework: lecturer adds a hidden sample solution", True)
         ann.wait_for_selector("#homework form", timeout=10000)
         ann.set_input_files("#homework input[type=file]", str(PDF))
-        ann.check("#homework input[type=checkbox]")
         ann.click("#homework form button.primary")
         ann.wait_for_function("document.querySelector('#homework').innerText.includes('Review (demo)')", timeout=20000)
-        check("homework: student gets a review with anonymous comparison", "Anonymous comparison" in ann.inner_text("#homework"))
+        check("homework: student review does not show the similarity note", "Compared with" not in ann.inner_text("#homework"))
         check("homework: review has no document ids", "doc-" not in ann.inner_text("#homework"))
+        lec.wait_for_function("document.querySelector('#homeworklist').innerText.includes('Ann')", timeout=15000)
+        lec.click("#homeworklist tr:has-text('Ann')")
         lec.wait_for_function("document.querySelector('#homeworklist').innerText.includes('Review (demo)')", timeout=15000)
-        check("homework: lecturer sees the same individual review", "Ann" in lec.inner_text("#homeworklist"))
+        lec_text = lec.inner_text("#homeworklist")
+        check("homework: lecturer sees the version with the similarity note",
+              "Similarity note (only you see this)" in lec_text and "Compared with" in lec_text and "Version 1" in lec_text)
 
         # ---------------- sleeping phone: page reconnects and re-reads state on wake
         ann.evaluate("document.dispatchEvent(new Event('visibilitychange'))")

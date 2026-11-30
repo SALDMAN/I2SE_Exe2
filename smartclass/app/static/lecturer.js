@@ -10,6 +10,12 @@ let sessionId = null;
 let sessions = [];
 let lastHtml = {};
 
+// FastAPI sends detail as a string, or as a list of {msg} objects for a 422.
+function detailOf(r, fallback) {
+  const d = r.body && r.body.detail;
+  if (Array.isArray(d)) return d.map((e) => (e && e.msg) || "invalid value").join("; ");
+  return (typeof d === "string" && d) || fallback;
+}
 async function api(path, opts) {
   const r = await fetch(path, { credentials: "same-origin", ...opts });
   let body = null;
@@ -22,7 +28,7 @@ function say(text, kind) {
   $("msg").innerHTML = text ? `<div class="note ${kind || ""}">${esc(text)}</div>` : "";
   if (text) setTimeout(() => { if ($("msg").textContent === text) $("msg").innerHTML = ""; }, 6000);
 }
-function fail(r) { say((r.body && r.body.detail) || "Something went wrong.", "bad"); return false; }
+function fail(r) { say(detailOf(r, "Something went wrong."), "bad"); return false; }
 
 // Only touch the DOM when the content changed, so typing in forms is never interrupted.
 function setHtml(id, html) {
@@ -61,12 +67,20 @@ $("course").onchange = () => { courseId = Number($("course").value); sessionId =
 $("newcourse").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  const r = await post("/api/lecturer/courses", { name: f.get("name"), m: +f.get("m"), n: +f.get("n"), window_seconds: +f.get("window_seconds") });
+  const r = await post("/api/lecturer/courses", { name: f.get("name"), m: +f.get("m"), n: +f.get("n"), window_seconds: +f.get("window_seconds"), online_url: f.get("online_url") });
   if (!r.ok) return fail(r);
   ev.target.reset();
   await loadCourses(r.body.id);
   say("Course created.", "ok");
   refresh();
+};
+
+$("saveonline").onclick = async () => {
+  if (!courseId) return say("Create a course first.", "warn");
+  const r = await post(`/api/lecturer/courses/${courseId}/online-link`, { online_url: $("onlineurl").value });
+  if (!r.ok) return fail(r);
+  say("Meeting link saved.", "ok");
+  await loadCourses(); refresh();
 };
 
 $("usemyloc").onclick = () => {
@@ -114,17 +128,37 @@ $("importform").onsubmit = async (ev) => {
   refresh();
 };
 
+$("copylink").onclick = async () => {
+  const box = $("studentlink");
+  try {
+    if (!navigator.clipboard) throw new Error("no clipboard");
+    await navigator.clipboard.writeText(box.value);
+    $("copymsg").textContent = "Copied.";
+  } catch (e) {
+    box.focus(); box.select();
+    $("copymsg").textContent = "Press Ctrl+C to copy.";
+  }
+};
+
 async function renderSetup() {
   const c = courses.find((x) => x.id === courseId);
   if (!c) { setHtml("slots", "Pick or create a course first."); return; }
+  // Do not overwrite what the lecturer is typing; refill only when another course is selected or the field is idle.
+  if (document.activeElement !== $("onlineurl") && $("onlineurl").dataset.course !== String(c.id) + "|" + c.online_url) {
+    $("onlineurl").value = c.online_url || "";
+    $("onlineurl").dataset.course = String(c.id) + "|" + c.online_url;
+  }
+  const link = `${location.origin}/course/${c.id}`;
+  if ($("studentlink").value !== link) $("copymsg").textContent = "";
+  $("studentlink").value = link;
   setHtml("slots", c.slots.length ? `<table><tr><th>Day</th><th>Time</th><th>Classroom location</th></tr>` + c.slots.map((s) =>
-    `<tr><td>${DAYS[s.weekday]}</td><td>${s.start_time}-${s.end_time}</td><td>${s.lat == null ? "none (everyone taps)" : `${s.lat.toFixed(5)}, ${s.lng.toFixed(5)}, radius ${s.radius_m} m`}</td></tr>`).join("") + `</table>`
+    `<tr><td>${DAYS[s.weekday]}</td><td>${esc(s.start_time)}-${esc(s.end_time)}</td><td>${s.lat == null ? "none (everyone taps)" : `${s.lat.toFixed(5)}, ${s.lng.toFixed(5)}, radius ${s.radius_m} m`}</td></tr>`).join("") + `</table>`
     : "No lectures yet. Add one below.");
   $("nowslot").innerHTML = `<option value="">No location</option>` + c.slots.map((s) =>
-    `<option value="${s.id}">${DAYS[s.weekday]} ${s.start_time}${s.lat == null ? "" : " (with location)"}</option>`).join("");
+    `<option value="${s.id}">${DAYS[s.weekday]} ${esc(s.start_time)}${s.lat == null ? "" : " (with location)"}</option>`).join("");
   const r = await api(`/api/lecturer/courses/${courseId}/students`);
   if (!r.ok) return;
-  setHtml("students", r.body.length ? `<table><tr><th>Number</th><th>Name</th><th>Device</th><th>Attendance</th><th></th></tr>` + r.body.map((s) =>
+  setHtml("students", r.body.length ? `<table><tr><th>Email</th><th>Name</th><th>Device</th><th>Attendance</th><th></th></tr>` + r.body.map((s) =>
     `<tr><td>${esc(s.student_number)}</td><td>${esc(s.name)}</td><td>${s.registered ? "registered" : "not yet"}</td>
      <td>${s.attendance_pct == null ? "-" : s.attendance_pct + "%"}</td>
      <td>${s.registered ? `<button onclick="approveDevice(${s.id})">Allow a new device</button>` : ""}</td></tr>`).join("") + `</table>`
@@ -156,7 +190,7 @@ async function renderLive() {
   $("endsession").disabled = !cur || cur.status !== "open";
   $("cancelsession").disabled = !cur || cur.status === "cancelled";
   $("exportsession").href = cur ? `/api/lecturer/sessions/${cur.id}/export.csv` : "#";
-  $("exportcourse").href = `/api/lecturer/courses/${courseId}/export.csv`;
+  $("exportcourse").href = `/api/lecturer/courses/${courseId}/export.xlsx`;
   if (cur) await renderAttendance(cur);
   else setHtml("attendance", "No session selected.");
   await renderPolls();
@@ -176,16 +210,26 @@ async function renderAttendance(cur) {
   const rows = r.body.rows.map((s) => {
     const how = s.answered ? `${s.by_location} by location, ${s.by_tap} by tap` : "";
     const badge = !s.status ? `<span class="badge">${open ? "in progress" : "-"}</span>`
-      : `<span class="badge ${s.status === "Present" ? "ok" : s.status === "Absent" ? "bad" : "warn"}">${s.status}</span>`;
-    const edit = (!open && cur.status === "closed") ? `<select id="ov-${s.student_id}"><option>Present</option><option>Partial</option><option>Absent</option><option>Flagged</option></select>
+      : `<span class="badge ${s.status === "Present" ? "ok" : s.status === "Absent" ? "bad" : "warn"}">${esc(s.status)}</span>`;
+    const edit = (!open && cur.status === "closed") ? `<select id="ov-${s.student_id}"><option>Present</option><option>Partial</option><option>Absent</option><option>Flagged</option><option>Online</option></select>
         <input id="ovr-${s.student_id}" placeholder="Reason" style="width:140px"><button onclick="override(${s.student_id})">Override</button>` : "";
-    return `<tr><td>${esc(s.student_number)}</td><td>${esc(s.name)}</td><td>${s.answered}/${s.total}</td><td>${how}</td><td>${badge}
-      ${s.computed_status && s.status !== s.computed_status ? `<div class="muted">computed: ${s.computed_status}</div>` : ""}
+    const where = s.where === "in_class" ? "In class" : s.where === "online" ? "Online" : "not chosen";
+    const reset = (open && s.where) ? `<button onclick="resetChoice(${s.student_id})">Reset choice</button>` : "";
+    return `<tr><td>${esc(s.student_number)}</td><td>${esc(s.name)}</td><td>${where} ${reset}</td><td>${s.answered}/${s.total}</td><td>${how}</td><td>${badge}
+      ${s.computed_status && s.status !== s.computed_status ? `<div class="muted">computed: ${esc(s.computed_status)}</div>` : ""}
       ${s.override_note ? `<div class="muted">${esc(s.override_note)}</div>` : ""}</td><td>${edit}</td></tr>`;
   }).join("");
   // keep half-typed override reasons: only rebuild when the data changed
-  setHtml("attendance", `<table><tr><th>Number</th><th>Name</th><th>Checks</th><th>How</th><th>Status</th><th></th></tr>${rows}</table>`);
+  setHtml("attendance", `<table><tr><th>Email</th><th>Name</th><th>Where</th><th>Checks</th><th>How</th><th>Status</th><th></th></tr>${rows}</table>`);
 }
+async function resetChoice(studentId) {
+  if (!confirm("Let this student choose In class or Online again?")) return;
+  const r = await post(`/api/lecturer/sessions/${sessionId}/students/${studentId}/reset-choice`);
+  if (!r.ok) return fail(r);
+  say("Choice reset. The student can choose again.", "ok"); lastHtml.attendance = null; refresh();
+}
+window.resetChoice = resetChoice;
+
 async function override(studentId) {
   const status = $("ov-" + studentId).value, reason = $("ovr-" + studentId).value;
   const r = await post(`/api/lecturer/sessions/${sessionId}/override`, { student_id: studentId, status, reason });
@@ -267,7 +311,7 @@ async function uploadVideo(ev, id) {
   const form = ev.target, msg = form.querySelector(".msg");
   msg.textContent = "Uploading... (large files take a while)";
   const r = await api(`/api/lecturer/sessions/${id}/video`, { method: "POST", body: new FormData(form) });
-  if (!r.ok) { msg.textContent = (r.body && r.body.detail) || "Upload failed."; return false; }
+  if (!r.ok) { msg.textContent = detailOf(r, "Upload failed."); return false; }
   say("Uploaded. The summary is being prepared.", "ok"); lastHtml.lecturelist = null; leaveForm(form); refresh();
   return false;
 }
@@ -275,37 +319,105 @@ async function retrySummary(id) { const r = await post(`/api/lecturer/summaries/
 window.uploadVideo = uploadVideo; window.retrySummary = retrySummary;
 
 // ---- homework ------------------------------------------------------------------------------------
+let openWork = null;             // {aid, sid}: the student whose versions are shown
+const whenText = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
+const shownStatus = (s) => (s === "running" ? "pending" : s);
+
 $("newassign").onsubmit = async (ev) => {
   ev.preventDefault();
   if (!courseId) return say("Create a course first.", "warn");
-  const r = await post(`/api/lecturer/courses/${courseId}/assignments`, { title: ev.target.title.value });
+  const r = await api(`/api/lecturer/courses/${courseId}/assignments`, { method: "POST", body: new FormData(ev.target) });
   if (!r.ok) return fail(r);
-  ev.target.reset(); say("Assignment created.", "ok"); refresh();
+  leaveForm(ev.target); lastHtml.homeworklist = null; say("Assignment created.", "ok"); refresh();
 };
+
+function workHtml(w, aid) {
+  const g = w.grade;
+  const done = w.versions.filter((v) => v.status === "done");
+  const gradable = done.length ? done[done.length - 1] : null;      // a grade goes to the latest finished version
+  const versions = w.versions.map((v) => `<div class="note ${v.status === "done" ? "ok" : v.status === "failed" ? "bad" : ""}">
+      <b>Version ${v.version}</b> <span class="badge">${esc(shownStatus(v.status))}</span> <span class="muted">${whenText(v.created_at)}</span>
+      <a href="/api/lecturer/submissions/${v.id}/file">Download the PDF</a>
+      ${v.status === "failed" ? `<span class="muted">${esc(v.error || "")}</span> <button type="button" onclick="retrySubmission(${v.id})">Retry</button>` : ""}
+      ${v.status === "done" || v.status === "failed" ? `<button type="button" onclick="recheckSubmission(${v.id})">Check again</button>` : ""}
+      ${v.review_text ? `<div><b>AI opinion</b></div><pre class="text">${esc(v.review_text)}</pre>` : ""}
+      ${v.similarity_text ? `<div><b>Similarity note (only you see this)</b></div><pre class="text">${esc(v.similarity_text)}</pre>` : ""}</div>`).join("");
+  return `<div style="border:1px solid var(--line);padding:8px;margin:8px 0"><b>${esc(w.name)}</b>
+    <button type="button" onclick="closeStudent()">Close</button>${versions || `<div class="muted">No versions.</div>`}
+    <form onsubmit="return saveGrade(event, ${aid}, ${w.student_id}, ${gradable ? gradable.id : "null"})" class="row" style="margin-top:8px">
+      <div><label>Grade (0 to 100)</label><input type="number" name="grade" min="0" max="100" step="0.1" required value="${g ? esc(g.grade) : ""}"></div>
+      <div><label>Comment</label><textarea name="comment" rows="2">${g ? esc(g.comment) : ""}</textarea></div>
+      <button class="primary">Save</button><span class="muted msg">${gradable ? `Applies to version ${gradable.version}.` : "No finished version to grade yet."}</span></form>
+    ${g ? `<div class="muted">Graded version ${g.version} of ${g.latest_version}.</div>` : ""}</div>`;
+}
+
 async function renderHomework() {
   if (!courseId) return;
   const r = await api(`/api/lecturer/courses/${courseId}/homework`);
   if (!r.ok) return;
+  let work = null;
+  const open = openWork;
+  if (open) {
+    const wr = await api(`/api/lecturer/assignments/${open.aid}/students/${open.sid}`);
+    if (wr.ok) work = wr.body; else if (openWork === open) openWork = null;
+  }
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#homeworklist form")) return;
-  setHtml("homeworklist", r.body.map((a) => `<div style="border-top:1px solid var(--line);padding:10px 0"><b>${esc(a.title)}</b>
-    <div class="muted">Example solutions (hidden from students): ${a.dataset.length ? a.dataset.map((d) => `${d.neutral_id} (${d.source})`).join(", ") : "none yet"}</div>
+  setHtml("homeworklist", r.body.map((a) => {
+    const rows = a.students.map((s) => `<tr style="cursor:pointer" tabindex="0" role="button" onclick="openStudent(${a.id}, ${s.student_id})" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openStudent(${a.id}, ${s.student_id}); }"><td>${esc(s.name)}</td><td>${s.versions}</td>
+        <td><span class="badge ${s.latest_status === "done" ? "ok" : s.latest_status === "failed" ? "bad" : ""}">${esc(s.latest_status)}</span></td>
+        <td>${s.grade ? `${esc(s.grade.grade)}/100` : "-"}</td></tr>`).join("");
+    return `<div style="border-top:1px solid var(--line);padding:10px 0"><b>${esc(a.title)}</b>
+    <div class="muted">Deadline: ${whenText(a.deadline) || "none"}${a.has_questions ? ` <a href="/api/lecturer/assignments/${a.id}/questions">Download the questions</a>` : ""}</div>
+    <form onsubmit="return editAssignment(event, ${a.id})" class="row" style="margin:6px 0">
+      <div><label>Title</label><input name="title" value="${esc(a.title)}" required></div>
+      <div><label>New questions (PDF, optional)</label><input type="file" name="file" accept="application/pdf"></div>
+      <div><label>Deadline</label><input type="datetime-local" step="1" name="deadline" value="${esc(String(a.deadline || "").slice(0, 19))}"></div>
+      <button>Save changes</button><span class="muted msg"></span></form>
+    <div class="muted">Example solutions (hidden from students): ${a.dataset.length ? a.dataset.map((d) => `${esc(d.neutral_id)} (${esc(d.source)})`).join(", ") : "none yet"}</div>
     <form onsubmit="return addDataset(event, ${a.id})" class="row" style="margin:6px 0"><input type="file" name="file" accept="application/pdf" required>
       <button>Add a sample solution (PDF)</button><span class="muted msg"></span></form>
-    ${a.submissions.map((s) => `<div class="note ${s.status === "done" ? "ok" : s.status === "failed" ? "bad" : ""}"><b>${esc(s.name)}</b> <span class="badge">${s.status}</span>
-      ${s.status === "failed" ? `<span class="muted">${esc(s.error || "")}</span> <button onclick="retrySubmission(${s.id})">Retry</button>` : ""}
-      ${s.review_text ? `<pre class="text">${esc(s.review_text)}</pre>` : ""}</div>`).join("") || `<span class="muted">No submissions yet.</span>`}</div>`).join("")
-    || `<span class="muted">No assignments yet.</span>`);
+    ${a.students.length ? `<table><tr><th>Student</th><th>Versions</th><th>Latest status</th><th>Grade</th></tr>${rows}</table>` : `<span class="muted">No submissions yet.</span>`}
+    ${work && open.aid === a.id ? workHtml(work, open.aid) : ""}</div>`;
+  }).join("") || `<span class="muted">No assignments yet.</span>`);
+}
+function openStudent(aid, sid) { openWork = { aid, sid }; lastHtml.homeworklist = null; refresh(); }
+function closeStudent() { openWork = null; lastHtml.homeworklist = null; refresh(); }
+async function editAssignment(ev, id) {
+  ev.preventDefault();
+  const form = ev.target, msg = form.querySelector(".msg");
+  const r = await api(`/api/lecturer/assignments/${id}`, { method: "POST", body: new FormData(form) });
+  if (!r.ok) { msg.textContent = detailOf(r, "Could not save."); return false; }
+  say("Assignment saved.", "ok"); lastHtml.homeworklist = null; leaveForm(form); refresh();
+  return false;
+}
+async function saveGrade(ev, aid, sid, submissionId) {
+  ev.preventDefault();
+  const form = ev.target, msg = form.querySelector(".msg");
+  const raw = form.grade.value.trim();
+  if (raw === "" || Number.isNaN(Number(raw))) { msg.textContent = "Enter a number from 0 to 100."; return false; }
+  const r = await api(`/api/lecturer/assignments/${aid}/students/${sid}/grade`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ grade: Number(raw), comment: form.comment.value, submission_id: submissionId }) });
+  if (!r.ok) { msg.textContent = detailOf(r, "Could not save the grade."); return false; }
+  say("Grade saved.", "ok"); lastHtml.homeworklist = null;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  refresh();
+  return false;
 }
 async function addDataset(ev, id) {
   ev.preventDefault();
   const form = ev.target, msg = form.querySelector(".msg");
   const r = await api(`/api/lecturer/assignments/${id}/dataset`, { method: "POST", body: new FormData(form) });
-  if (!r.ok) { msg.textContent = (r.body && r.body.detail) || "Upload failed."; return false; }
+  if (!r.ok) { msg.textContent = detailOf(r, "Upload failed."); return false; }
   say("Added as " + r.body.neutral_id + ".", "ok"); lastHtml.homeworklist = null; leaveForm(form); refresh();
   return false;
 }
-async function retrySubmission(id) { const r = await post(`/api/lecturer/submissions/${id}/retry`); if (!r.ok) return fail(r); refresh(); }
-window.addDataset = addDataset; window.retrySubmission = retrySubmission;
+async function retrySubmission(id) { const r = await post(`/api/lecturer/submissions/${id}/retry`); if (!r.ok) return fail(r); lastHtml.homeworklist = null; refresh(); }
+async function recheckSubmission(id) {
+  const r = await post(`/api/lecturer/submissions/${id}/recheck`); if (!r.ok) return fail(r);
+  say("The version is being checked again.", "ok"); lastHtml.homeworklist = null; refresh();
+}
+Object.assign(window, { addDataset, retrySubmission, recheckSubmission, openStudent, closeStudent, editAssignment, saveGrade });
 
 // ---- refresh and live events ------------------------------------------------------------------------
 let busy = false, again = false;

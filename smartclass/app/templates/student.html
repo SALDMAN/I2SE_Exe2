@@ -18,15 +18,28 @@
 
     <section id="register" class="card hidden">
       <h2>Register this device</h2>
-      <p class="muted">Enter your student number once. Your phone then remembers you; you do not type anything on later visits.</p>
+      <p class="muted">Enter your email address once. Your phone then remembers you; you do not type anything on later visits.</p>
       <form id="regform" class="row">
-        <div><label for="num">Student number</label><input id="num" name="student_number" inputmode="numeric" required></div>
+        <div><label for="num">Email</label><input id="num" name="student_number" type="email" inputmode="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="name@gmail.com" required></div>
         <button class="primary">Register</button>
       </form>
       <div id="regmsg"></div>
     </section>
 
     <div id="app" class="hidden" style="display:grid;gap:16px">
+      <section class="card hidden" id="home">
+        <h2>My courses</h2>
+        <div id="courselist" class="muted">No courses yet.</div>
+      </section>
+
+      <section class="card hidden" id="notenrolled">
+        <p>You are not enrolled in this course.</p>
+        <p><a href="/student">&larr; My courses</a></p>
+      </section>
+
+      <div id="coursepage" class="hidden" style="display:grid;gap:16px">
+      <div id="coursehead"><a href="/student">&larr; My courses</a><h2 id="coursetitle" style="margin:8px 0 0"></h2></div>
+
       <section class="card" id="attendance">
         <h2>Attendance</h2>
         <div id="locexplain" class="note hidden">
@@ -45,7 +58,6 @@
         <h2>Send a comment to the lecturer</h2>
         <p class="muted">Only the lecturer sees who wrote it. The lecturer may show your text to the class without your name.</p>
         <div id="commentform">
-          <select id="ccourse"></select>
           <textarea id="ctext" maxlength="500" placeholder="Your question or comment"></textarea>
           <div class="row"><button id="csend" class="primary">Send</button><span id="cmsg" class="muted"></span></div>
         </div>
@@ -54,6 +66,7 @@
       <section class="card"><h2>Previous lectures</h2><div id="lectures" class="muted">No recordings yet.</div></section>
       <section class="card"><h2>Homework</h2><div id="homework" class="muted">No assignments yet.</div></section>
       <section class="card"><h2>My attendance</h2><div id="history" class="muted">Nothing yet.</div></section>
+      </div>
     </div>
   </main>
   <script src="/static/student.js"></script>

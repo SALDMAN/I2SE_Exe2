@@ -20,7 +20,7 @@ KINDS = {
 
 
 class FileService:
-    def __init__(self, base_dir, max_pdf=10 * 1024 * 1024, max_video=500 * 1024 * 1024):
+    def __init__(self, base_dir, max_pdf=20 * 1024 * 1024, max_video=500 * 1024 * 1024):
         self.base = Path(base_dir).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.limits = {"pdf": max_pdf, "video": max_video}
@@ -42,7 +42,9 @@ class FileService:
                 while chunk:
                     size += len(chunk)
                     if size > self.limits[kind]:
-                        raise ValueError(f"the file is larger than {self.limits[kind] // (1024 * 1024)} MB")
+                        limit = self.limits[kind]
+                        big = f"{limit // (1024 * 1024)} MB" if limit >= 1024 * 1024 else f"{limit // 1024} KB"
+                        raise ValueError(f"the file is larger than {big}")
                     out.write(chunk)
                     chunk = fileobj.read(CHUNK)
         except BaseException:

@@ -31,11 +31,20 @@
           <div><label>Spot checks (M)</label><input name="m" type="number" value="4" min="1" max="20" style="width:80px"></div>
           <div><label>Needed for Present (N)</label><input name="n" type="number" value="3" min="1" max="20" style="width:80px"></div>
           <div><label>Window (seconds)</label><input name="window_seconds" type="number" value="60" min="10" max="600" style="width:100px"></div>
+          <div><label>Online meeting link or code</label><input name="online_url" maxlength="500" style="width:260px"></div>
           <button class="primary">Create course</button>
         </form>
       </section>
       <section class="card" id="coursebox">
         <h2>Lectures (timetable)</h2>
+        <div class="row" id="onlinebox">
+          <div><label>Online meeting link or code</label><input id="onlineurl" maxlength="500" style="width:320px"></div>
+          <button id="saveonline">Save</button>
+        </div>
+        <div class="row" id="linkbox">
+          <div><label for="studentlink">Student link for this course</label><input id="studentlink" readonly style="width:320px"></div>
+          <button id="copylink" type="button">Copy</button><span id="copymsg" class="muted"></span>
+        </div>
         <div id="slots" class="muted">Pick or create a course first.</div>
         <h3>Add a lecture</h3>
         <form id="newlecture">
@@ -66,9 +75,9 @@
       <section class="card">
         <h2>Students</h2>
         <form id="importform">
-          <label>Paste CSV (student_number,name) or choose a file</label>
-          <textarea name="csv_text" placeholder="301234567,Dana Levi&#10;302345678,Omer Katz"></textarea>
-          <div class="row"><input type="file" name="csv_file" accept=".csv,text/csv"><button class="primary">Import</button></div>
+          <label>Paste CSV (email,name), or choose a CSV or Excel file. In an Excel file the email column is the login and the columns before it are the name.</label>
+          <textarea name="csv_text" placeholder="dana@gmail.com,Dana Levi&#10;omer@gmail.com,Omer Katz"></textarea>
+          <div class="row"><input type="file" name="csv_file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"><button class="primary">Import</button></div>
         </form>
         <div id="students" class="scroll" style="margin-top:12px"></div>
       </section>
@@ -84,7 +93,7 @@
           <button id="endsession">End now</button>
           <button id="cancelsession" class="danger">Cancel session</button>
           <a id="exportsession" class="btn">Export CSV (session)</a>
-          <a id="exportcourse" class="btn">Export CSV (course)</a>
+          <a id="exportcourse" class="btn">Download Excel</a>
         </div>
       </section>
       <section class="card"><h2>Attendance</h2><div id="attendance" class="scroll muted">No session selected.</div></section>
@@ -111,7 +120,10 @@
     <!-- HOMEWORK -->
     <div id="tab-homework" class="tab hidden" style="display:none;gap:16px">
       <section class="card"><h2>Assignments</h2>
-        <form id="newassign" class="row"><div><label>Title</label><input name="title" required></div><button class="primary">Create assignment</button></form>
+        <form id="newassign" class="row"><div><label>Title</label><input name="title" required></div>
+          <div><label>Questions (PDF)</label><input type="file" name="file" accept="application/pdf" required></div>
+          <div><label>Deadline</label><input type="datetime-local" name="deadline" required></div>
+          <button class="primary">Create assignment</button></form>
         <div id="homeworklist" style="margin-top:12px"></div></section>
     </div>
   </main>

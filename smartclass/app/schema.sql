@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS course (
     name TEXT NOT NULL,
     m INTEGER NOT NULL DEFAULT 4,
     n INTEGER NOT NULL DEFAULT 3,
-    window_seconds INTEGER NOT NULL DEFAULT 60
+    window_seconds INTEGER NOT NULL DEFAULT 60,
+    online_url TEXT NOT NULL DEFAULT ''  -- meeting link and/or code shown to online students
 );
 
 CREATE TABLE IF NOT EXISTS timetable_slot (
@@ -78,6 +79,14 @@ CREATE TABLE IF NOT EXISTS attendance_record (
     PRIMARY KEY (session_id, student_id)
 );
 
+CREATE TABLE IF NOT EXISTS session_mode (
+    session_id INTEGER NOT NULL REFERENCES session(id),
+    student_id INTEGER NOT NULL REFERENCES student(id),
+    mode TEXT NOT NULL,                  -- in_class | online
+    chosen_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, student_id)
+);
+
 CREATE TABLE IF NOT EXISTS comment (
     id INTEGER PRIMARY KEY,
     course_id INTEGER NOT NULL REFERENCES course(id),
@@ -123,7 +132,9 @@ CREATE TABLE IF NOT EXISTS lecture_summary (
 CREATE TABLE IF NOT EXISTS homework_assignment (
     id INTEGER PRIMARY KEY,
     course_id INTEGER NOT NULL REFERENCES course(id),
-    title TEXT NOT NULL
+    title TEXT NOT NULL,
+    questions_path TEXT,
+    deadline TEXT
 );
 
 CREATE TABLE IF NOT EXISTS homework_submission (
@@ -135,7 +146,9 @@ CREATE TABLE IF NOT EXISTS homework_submission (
     status TEXT NOT NULL DEFAULT 'pending', -- pending | running | done | failed
     review_text TEXT,
     error TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    similarity_text TEXT,
+    shared INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS dataset_document (
@@ -145,4 +158,15 @@ CREATE TABLE IF NOT EXISTS dataset_document (
     pdf_path TEXT NOT NULL,
     source TEXT NOT NULL,                -- sample | student
     UNIQUE (assignment_id, neutral_id)
+);
+
+CREATE TABLE IF NOT EXISTS homework_grade (
+    id INTEGER PRIMARY KEY,
+    assignment_id INTEGER NOT NULL REFERENCES homework_assignment(id),
+    student_id INTEGER NOT NULL REFERENCES student(id),
+    grade REAL NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    submission_id INTEGER NOT NULL REFERENCES homework_submission(id),
+    graded_at TEXT NOT NULL,
+    UNIQUE (assignment_id, student_id)
 );

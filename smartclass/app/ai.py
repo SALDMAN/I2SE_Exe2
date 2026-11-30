@@ -1,5 +1,6 @@
 """AI service behind one interface. FakeAiClient for tests and as the demo fallback; GeminiClient for real calls."""
 import base64
+import re
 import time
 
 import httpx
@@ -11,12 +12,23 @@ class AiError(Exception):
     pass
 
 
+SEPARATOR = "===SIMILARITY==="
+
+
+def split_review(text):
+    """Split the AI answer into (student opinion, similarity note) at the separator line."""
+    parts = re.split(rf"^[ \t]*{re.escape(SEPARATOR)}[ \t]*$", str(text), maxsplit=1, flags=re.M)
+    if len(parts) != 2 or not parts[0].strip():
+        raise AiError("the AI answer had the wrong shape")
+    return parts[0].strip(), parts[1].strip()
+
+
 class AiClient:
     def summarize_video(self, path) -> str:
         raise NotImplementedError
 
-    def review_homework(self, pdf_path, dataset) -> str:
-        """dataset: list of (neutral_id, pdf_path). Returns the review text."""
+    def review_homework(self, pdf_path, comparison, questions_path=None):
+        """comparison: list of (neutral_id, pdf_path). Returns (student_opinion, similarity_note)."""
         raise NotImplementedError
 
 
@@ -32,16 +44,14 @@ class FakeAiClient(AiClient):
         return ("Summary (demo): this lecture introduced the main ideas of the topic, worked through "
                 "one example, and ended with a short discussion.\n- Main idea\n- Worked example\n- Discussion")
 
-    def review_homework(self, pdf_path, dataset):
-        self.calls.append(("review", str(pdf_path), [d[0] for d in dataset]))
+    def review_homework(self, pdf_path, comparison, questions_path=None):
+        self.calls.append(("review", str(pdf_path), [c[0] for c in comparison],
+                           str(questions_path) if questions_path else None))
         if self.fail:
             raise AiError("the AI service is not available")
-        n = len(dataset)
-        comparison = (f"Compared with {n} other solution{'s' if n != 1 else ''}, your work is similar in length "
-                      "and structure." if n else "There are no other solutions to compare with yet.")
-        excerpt = "Example done right by another student: 'state the complexity, then give two tests'." if n else ""
-        return ("Review (demo)\n1) Your work: clear and on topic. Add more tests.\n"
-                f"2) Anonymous comparison: {comparison}\n3) {excerpt}").strip()
+        return ("Review (demo)\nQuestion 1: the complexity is not stated. Hint: say how the cost grows.\n"
+                "Question 2: no tests are shown. Hint: add a test for an empty input.",
+                "The structure and length look different from the others.")
 
 
 class GeminiClient(AiClient):
@@ -123,20 +133,33 @@ class GeminiClient(AiClient):
                 except httpx.HTTPError:
                     pass
 
-    def review_homework(self, pdf_path, dataset):
+    def review_homework(self, pdf_path, comparison, questions_path=None):
         def pdf_part(p):
             return {"inline_data": {"mime_type": "application/pdf",
                                     "data": base64.b64encode(p.read_bytes()).decode()}}
 
-        prompt = ("You review one student's homework. The FIRST attached file is the student's own work. "
-                  + (f"The other {len(dataset)} files are a dataset of other students' homework on the same assignment. "
-                     if dataset else "There is no dataset of other work yet. ")
-                  + "Write a review for the student with these sections: "
-                    "1) Correctness and feedback on the student's work. "
-                    "2) Anonymous comparison: how the work compares with the others (better, similar, weaker, and why)"
-                  + (", without naming anyone. " if dataset else "; say that no comparison is possible yet. ")
-                  + ("3) One short anonymous example excerpt of a solution done right from the dataset. " if dataset else "")
-                  + "Strict privacy rules: never reveal any name, student number, or file name from any document; "
-                    "refer only to 'another student'. Keep the whole review under 300 words.")
-        parts = [{"text": prompt}, pdf_part(pdf_path)] + [pdf_part(p) for _, p in dataset]
-        return self._generate(parts, self.review_timeout)
+        order = []
+        if questions_path:
+            order.append("The FIRST attached file is the assignment questions. The SECOND attached file is the "
+                         "student's own work. ")
+        else:
+            order.append("The FIRST attached file is the student's own work (there is no questions file). ")
+        order.append(f"The remaining {len(comparison)} files are other students' work and sample solutions on the "
+                     "same assignment, for the similarity note only. " if comparison else
+                     "There are no other works to compare with yet. ")
+        prompt = ("You check one student's homework. " + "".join(order)
+                  + "Write exactly two parts. First, the student opinion. Then a line containing exactly "
+                    f"{SEPARATOR} and nothing else. Then the similarity note. "
+                    "The student opinion says only what is wrong or missing, question by question, each with a short "
+                    "hint. Never give a correct answer, never give a solution or an example excerpt, and never "
+                    "compare the work with other students. Keep the opinion under 300 words. "
+                    "The similarity note judges how similar the student's work is to the other works, in anonymous "
+                    "terms, and says if it looks copied. Keep the note under 150 words. "
+                    "Strict privacy rules: never reveal any name, student number, or file name from any document; "
+                    "refer only to 'another student'.")
+        parts = [{"text": prompt}]
+        if questions_path:
+            parts.append(pdf_part(questions_path))
+        parts.append(pdf_part(pdf_path))
+        parts += [pdf_part(p) for _, p in comparison]
+        return split_review(self._generate(parts, self.review_timeout))

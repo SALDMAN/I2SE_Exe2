@@ -106,6 +106,7 @@ class PollService:
                 (c["course_id"],))
             if p:
                 v = self._public(p["id"])
+                v["course_id"] = c["course_id"]
                 vote = self.db.one("SELECT option_id FROM poll_vote WHERE poll_id=? AND student_id=?",
                                    (p["id"], student["id"]))
                 v["my_vote"] = vote["option_id"] if vote else None
@@ -114,7 +115,9 @@ class PollService:
                 "SELECT p.id FROM poll p JOIN session s ON s.id=p.session_id "
                 "WHERE s.course_id=? AND p.status='closed' ORDER BY p.id DESC LIMIT 1", (c["course_id"],))
             if last:
-                out["closed"].append(self._closed_view(last["id"], student["id"]))
+                v = self._closed_view(last["id"], student["id"])
+                v["course_id"] = c["course_id"]
+                out["closed"].append(v)
         return out
 
     def lecturer_view(self, course_id):
